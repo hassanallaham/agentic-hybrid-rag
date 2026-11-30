@@ -103,13 +103,29 @@ export interface ConversationRow {
   updated_at: string;
 }
 
+export interface AgentTraceStep {
+  step: 'rewrite' | 'search' | 'grade' | 'guardrail_exit' | 'tool_call' | 'tool_result' | 'reasoning';
+  iteration: number;
+  phase?: 'retrieval' | 'synthesis';
+  toolCallId?: string;
+  toolName?: string;
+  input?: unknown;
+  output?: unknown;
+  isError?: boolean;
+  text?: string;
+  queries?: string[];
+  reasoning?: string;
+  isSufficient?: boolean;
+  confidence?: number;
+}
+
 export interface MessageRow {
   id: number;
   conversation_id: number;
   role: 'user' | 'assistant';
   content: string;
   citations: CitationItem[] | null;
-  agent_trace: any[] | null;
+  agent_trace: AgentTraceStep[] | null;
   created_at: string;
 }
 

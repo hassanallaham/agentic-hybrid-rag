@@ -241,4 +241,75 @@ describe('Agentic RAG State Machine, Auto-Classification & Tool APIs (Fake Provi
     expect(events.some((e) => e.event === 'error')).toBe(false);
     expect(events.some((e) => e.event === 'done')).toBe(true);
   });
+
+  it('streams reasoning, synthesis tool calls with responses, and splits <think> tags cleanly', async () => {
+    await ingestPost(db, {
+      title: 'Reasoner Verification Doc',
+      markdownContent: [
+        '# Reasoner Verification Doc',
+        'Line 2 explains vector embeddings.',
+        'Line 3 confirms exact line-number citations.',
+      ].join('\n'),
+    });
+
+    const baseSettings = await getSettings(db);
+    const reasonerSettings = {
+      ...baseSettings,
+      llm: { ...baseSettings.llm, model: 'fake-rag-reasoner-v1' },
+    };
+
+    const events: AgentSseEvent[] = [];
+    await runAgenticRag({
+      db,
+      settings: reasonerSettings,
+      question: 'What does Line 3 confirm?',
+      emit: (e) => events.push(e),
+    });
+
+    const toolCalls = events.filter(
+      (e): e is Extract<AgentSseEvent, { event: 'tool_call' }> => e.event === 'tool_call',
+    );
+    const toolResults = events.filter(
+      (e): e is Extract<AgentSseEvent, { event: 'tool_result' }> => e.event === 'tool_result',
+    );
+    const reasoningEvents = events.filter(
+      (e): e is Extract<AgentSseEvent, { event: 'reasoning' }> => e.event === 'reasoning',
+    );
+
+    expect(toolCalls.some((t) => t.data.toolName === 'rewrite_query')).toBe(true);
+    expect(toolCalls.some((t) => t.data.toolName === 'hybrid_search')).toBe(true);
+    expect(toolCalls.some((t) => t.data.toolName === 'grade_results')).toBe(true);
+    expect(toolCalls.some((t) => t.data.toolName === 'read_document_lines')).toBe(true);
+    expect(toolResults.some((t) => t.data.toolName === 'read_document_lines' && !t.data.isError)).toBe(true);
+    expect(reasoningEvents.map((r) => r.data.text).join('')).toContain('read_document_lines');
+
+    // Also test <think>...</think> splitting for local DeepSeek-R1/QwQ style models
+    setFakeOverrideHook(({ promptText }) => {
+      if (promptText.includes('RETRIEVED_SOURCES:') && !promptText.includes('TASK:GRADE_RESULTS')) {
+        return '<think>Checking the lines carefully before answering.</think>\nThe document confirms exact line citations [Reasoner Verification Doc:1-3].';
+      }
+      return null;
+    });
+
+    const thinkEvents: AgentSseEvent[] = [];
+    await runAgenticRag({
+      db,
+      settings: baseSettings,
+      question: 'Verify think tag splitting',
+      emit: (e) => thinkEvents.push(e),
+    });
+
+    const thinkReasoning = thinkEvents
+      .filter((e): e is Extract<AgentSseEvent, { event: 'reasoning' }> => e.event === 'reasoning')
+      .map((e) => e.data.text)
+      .join('');
+    const thinkAnswer = thinkEvents
+      .filter((e): e is Extract<AgentSseEvent, { event: 'token' }> => e.event === 'token')
+      .map((e) => e.data.text)
+      .join('');
+
+    expect(thinkReasoning).toBe('Checking the lines carefully before answering.');
+    expect(thinkAnswer).not.toContain('<think>');
+    expect(thinkAnswer).toContain('The document confirms exact line citations');
+  });
 });

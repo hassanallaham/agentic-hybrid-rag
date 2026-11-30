@@ -1,11 +1,17 @@
-import { streamText } from 'ai';
+import { stepCountIs, streamText, tool } from 'ai';
+import { z } from 'zod';
 import type { DB } from '../db/knex.ts';
 import {
   addMessage,
   createConversation,
   getConversationWithMessages,
 } from '../db/repositories/chatRepo.ts';
+import { getDocumentLines } from '../db/repositories/documentRepo.ts';
 import type { AppSettings } from '../db/repositories/settingsRepo.ts';
+import {
+  getCategoryTreeWithCounts,
+  listTagsWithCounts,
+} from '../db/repositories/taxonomyRepo.ts';
 import { createEmbedder } from '../providers/embed.factory.ts';
 import { getPrimaryLlm } from '../providers/llm.factory.ts';
 import { formatProviderError } from '../providers/structured.ts';
@@ -27,6 +33,28 @@ export type AgentSseEvent =
         missingInformation: string | null;
       };
     }
+  | {
+      event: 'tool_call';
+      data: {
+        toolCallId: string;
+        toolName: string;
+        input: unknown;
+        iteration: number;
+        phase: 'retrieval' | 'synthesis';
+      };
+    }
+  | {
+      event: 'tool_result';
+      data: {
+        toolCallId: string;
+        toolName: string;
+        output: unknown;
+        isError?: boolean;
+        iteration: number;
+        phase: 'retrieval' | 'synthesis';
+      };
+    }
+  | { event: 'reasoning'; data: { text: string } }
   | { event: 'token'; data: { text: string } }
   | {
       event: 'citations';
@@ -65,6 +93,83 @@ export interface RunAgentRagInput {
   };
   signal?: AbortSignal;
   emit: (evt: AgentSseEvent) => void;
+}
+
+/**
+ * Splits inline `<think>...</think>` blocks emitted by local reasoners (e.g. DeepSeek-R1, QwQ)
+ * into reasoning vs answer text streams while safely handling partial tags across token chunks.
+ */
+function createThinkTagSplitter(
+  onReasoning: (text: string) => void,
+  onAnswer: (text: string) => void,
+) {
+  let inThink = false;
+  let pending = '';
+  let emittedAnswer = false;
+
+  const emitAnswerClean = (chunk: string) => {
+    const out = !emittedAnswer ? chunk.replace(/^\s+/, '') : chunk;
+    if (out.length > 0) {
+      emittedAnswer = true;
+      onAnswer(out);
+    }
+  };
+
+  const trailingPrefixLen = (buf: string, tag: string): number => {
+    const maxCheck = Math.min(buf.length, tag.length - 1);
+    for (let len = maxCheck; len > 0; len--) {
+      if (tag.startsWith(buf.slice(-len).toLowerCase())) {
+        return len;
+      }
+    }
+    return 0;
+  };
+
+  return {
+    push(delta: string) {
+      pending += delta;
+      while (pending.length > 0) {
+        if (!inThink) {
+          const idx = pending.toLowerCase().indexOf('<think>');
+          if (idx !== -1) {
+            if (idx > 0) emitAnswerClean(pending.slice(0, idx));
+            pending = pending.slice(idx + '<think>'.length);
+            inThink = true;
+            continue;
+          }
+          const hold = trailingPrefixLen(pending, '<think>');
+          const safeLen = pending.length - hold;
+          if (safeLen > 0) {
+            emitAnswerClean(pending.slice(0, safeLen));
+            pending = pending.slice(safeLen);
+          }
+          break;
+        } else {
+          const idx = pending.toLowerCase().indexOf('</think>');
+          if (idx !== -1) {
+            if (idx > 0) onReasoning(pending.slice(0, idx));
+            pending = pending.slice(idx + '</think>'.length);
+            inThink = false;
+            continue;
+          }
+          const hold = trailingPrefixLen(pending, '</think>');
+          const safeLen = pending.length - hold;
+          if (safeLen > 0) {
+            onReasoning(pending.slice(0, safeLen));
+            pending = pending.slice(safeLen);
+          }
+          break;
+        }
+      }
+    },
+    flush() {
+      if (pending.length > 0) {
+        if (inThink) onReasoning(pending);
+        else emitAnswerClean(pending);
+        pending = '';
+      }
+    },
+  };
 }
 
 export async function runAgenticRag(input: RunAgentRagInput): Promise<void> {
@@ -112,6 +217,50 @@ export async function runAgenticRag(input: RunAgentRagInput): Promise<void> {
   let refinedHint: string | null = null;
   let iterationsUsed = 0;
 
+  const emitToolCall = (
+    toolCallId: string,
+    toolName: string,
+    toolInput: unknown,
+    iteration: number,
+    phase: 'retrieval' | 'synthesis',
+  ) => {
+    emit({
+      event: 'tool_call',
+      data: { toolCallId, toolName, input: toolInput, iteration, phase },
+    });
+    trace.push({
+      step: 'tool_call',
+      iteration,
+      phase,
+      toolCallId,
+      toolName,
+      input: toolInput,
+    });
+  };
+
+  const emitToolResult = (
+    toolCallId: string,
+    toolName: string,
+    toolOutput: unknown,
+    iteration: number,
+    phase: 'retrieval' | 'synthesis',
+    isError = false,
+  ) => {
+    emit({
+      event: 'tool_result',
+      data: { toolCallId, toolName, output: toolOutput, isError, iteration, phase },
+    });
+    trace.push({
+      step: 'tool_result',
+      iteration,
+      phase,
+      toolCallId,
+      toolName,
+      output: toolOutput,
+      isError,
+    });
+  };
+
   try {
     for (let iteration = 1; iteration <= maxIterations; iteration++) {
       if (signal?.aborted) throw new Error('Request aborted');
@@ -130,6 +279,20 @@ export async function runAgenticRag(input: RunAgentRagInput): Promise<void> {
         },
       });
 
+      const rewriteToolId = `iter-${iteration}-rewrite`;
+      emitToolCall(
+        rewriteToolId,
+        'rewrite_query',
+        {
+          question,
+          iteration,
+          previousQueries: Array.from(visitedQueries),
+          refinedHint,
+        },
+        iteration,
+        'retrieval',
+      );
+
       const rewrite = await rewriteQueries(settings, question, history, {
         iteration,
         previousQueries: Array.from(visitedQueries),
@@ -143,6 +306,14 @@ export async function runAgenticRag(input: RunAgentRagInput): Promise<void> {
         visitedQueries.add(key);
         return true;
       });
+
+      emitToolResult(
+        rewriteToolId,
+        'rewrite_query',
+        { subQueries: novelQueries, reasoning: rewrite.reasoning },
+        iteration,
+        'retrieval',
+      );
 
       emit({
         event: 'subqueries',
@@ -165,11 +336,25 @@ export async function runAgenticRag(input: RunAgentRagInput): Promise<void> {
         },
       });
 
+      const searchToolId = `iter-${iteration}-search`;
+      emitToolCall(
+        searchToolId,
+        'hybrid_search',
+        {
+          queries: novelQueries,
+          categoryId: filters?.categoryId ?? null,
+          tagIds: filters?.tagIds ?? [],
+          matchAllTags: filters?.matchAllTags ?? false,
+          topK: Math.max(topK, 15),
+        },
+        iteration,
+        'retrieval',
+      );
+
       let embeddings: number[][] = [];
       try {
         embeddings = await embedder.embedMany(novelQueries);
       } catch {
-        // Fallback to FTS5-only if embedding endpoint fails transiently
         embeddings = [];
       }
 
@@ -200,6 +385,29 @@ export async function runAgenticRag(input: RunAgentRagInput): Promise<void> {
         }
       }
 
+      const topSearchPreview = Array.from(chunkMap.values())
+        .sort((a, b) => b.rrfScore - a.rrfScore)
+        .slice(0, 6)
+        .map((c) => ({
+          chunkId: c.chunkId,
+          documentId: c.documentId,
+          title: c.documentTitle,
+          lines: `${c.startLine}-${c.endLine}`,
+          score: Number(c.rrfScore.toFixed(4)),
+        }));
+
+      emitToolResult(
+        searchToolId,
+        'hybrid_search',
+        {
+          totalPool: chunkMap.size,
+          newChunks,
+          topHits: topSearchPreview,
+        },
+        iteration,
+        'retrieval',
+      );
+
       emit({
         event: 'search_results',
         data: { iteration, count: chunkMap.size, newChunks },
@@ -224,6 +432,18 @@ export async function runAgenticRag(input: RunAgentRagInput): Promise<void> {
         });
 
         const topForRerank = rankedChunks.slice(0, 20);
+        const rerankToolId = `iter-${iteration}-rerank`;
+        emitToolCall(
+          rerankToolId,
+          'rerank_candidates',
+          {
+            provider: settings.reranker.provider,
+            candidateCount: topForRerank.length,
+          },
+          iteration,
+          'retrieval',
+        );
+
         const reranked = await rerankCandidates(
           settings,
           question,
@@ -234,6 +454,21 @@ export async function runAgenticRag(input: RunAgentRagInput): Promise<void> {
         rankedChunks = topForRerank
           .map((c) => ({ ...c, rrfScore: scoreById.get(c.chunkId) ?? c.rrfScore }))
           .sort((a, b) => b.rrfScore - a.rrfScore);
+
+        emitToolResult(
+          rerankToolId,
+          'rerank_candidates',
+          {
+            topRanked: rankedChunks.slice(0, 5).map((c) => ({
+              chunkId: c.chunkId,
+              title: c.documentTitle,
+              lines: `${c.startLine}-${c.endLine}`,
+              score: Number(c.rrfScore.toFixed(4)),
+            })),
+          },
+          iteration,
+          'retrieval',
+        );
       }
 
       const evaluationSlice = rankedChunks.slice(0, topK);
@@ -248,7 +483,22 @@ export async function runAgenticRag(input: RunAgentRagInput): Promise<void> {
         },
       });
 
+      const gradeToolId = `iter-${iteration}-grade`;
+      emitToolCall(
+        gradeToolId,
+        'grade_results',
+        {
+          question,
+          evaluatedChunkIds: evaluationSlice.map((c) => c.chunkId),
+        },
+        iteration,
+        'retrieval',
+      );
+
       const grade = await gradeRetrievedResults(settings, question, evaluationSlice, signal);
+
+      emitToolResult(gradeToolId, 'grade_results', grade, iteration, 'retrieval');
+
       emit({
         event: 'grade',
         data: {
@@ -296,7 +546,7 @@ export async function runAgenticRag(input: RunAgentRagInput): Promise<void> {
 
     emit({ event: 'citations', data: { citations } });
 
-    // Step E: Stream Grounded Answer
+    // Step E: Stream Grounded Answer (with Reasoning + Live Synthesis Tool Calls)
     emit({
       event: 'status',
       data: {
@@ -318,8 +568,9 @@ export async function runAgenticRag(input: RunAgentRagInput): Promise<void> {
 
     const systemPrompt = [
       'You are an accurate, grounded knowledge assistant.',
-      'Answer the user question strictly using the provided sources.',
+      'Answer the user question strictly using the provided sources or verified tool outputs.',
       'Cite every factual claim inline using exact format `[<Title>:<start_line>-<end_line>]` matching the source header (for example: `[architecture.md:42-68]`).',
+      'You also have read-only tools (`read_document_lines`, `search_knowledge_base`, `list_categories_and_tags`) if you need surrounding lines or taxonomy details.',
       'If the provided sources do not contain enough evidence to fully answer the question, state clearly what is missing without fabricating facts.',
     ].join(' ');
 
@@ -335,21 +586,168 @@ export async function runAgenticRag(input: RunAgentRagInput): Promise<void> {
       .slice(-6)
       .map((m) => ({ role: m.role, content: m.content }));
 
-    const streamResult = streamText({
-      model: llm,
-      system: systemPrompt,
-      messages: [
-        ...cleanHistory,
-        { role: 'user' as const, content: userPrompt },
-      ],
-      abortSignal: signal,
-    });
+    const synthesisTools = {
+      read_document_lines: tool({
+        description:
+          'Read exact 1-based line numbers from an indexed document when you need surrounding context.',
+        inputSchema: z.object({
+          documentId: z.number().int().positive(),
+          startLine: z.number().int().positive().optional(),
+          endLine: z.number().int().positive().optional(),
+        }),
+        execute: async ({ documentId, startLine, endLine }) => {
+          const res = await getDocumentLines(db, documentId, startLine, endLine);
+          if (!res) return { error: `Document ${documentId} not found.` };
+          return res;
+        },
+      }),
+      search_knowledge_base: tool({
+        description:
+          'Run an extra hybrid semantic + FTS5 keyword search if an entity or concept needs additional verification.',
+        inputSchema: z.object({
+          query: z.string().min(1),
+          topK: z.number().int().min(1).max(15).optional(),
+        }),
+        execute: async ({ query: qText, topK: extraK }) => {
+          let queryEmbedding: number[] | null = null;
+          try {
+            queryEmbedding = await embedder.embed(qText);
+          } catch {
+            queryEmbedding = null;
+          }
+          const hits = await hybridSearch(db, {
+            queryText: qText,
+            queryEmbedding,
+            categoryId: filters?.categoryId ?? null,
+            tagIds: filters?.tagIds ?? [],
+            matchAllTags: filters?.matchAllTags ?? false,
+            topK: extraK ?? 5,
+          });
+          return hits.map((h) => ({
+            chunkId: h.chunkId,
+            documentId: h.documentId,
+            title: h.documentTitle,
+            lines: `${h.startLine}-${h.endLine}`,
+            score: Number(h.rrfScore.toFixed(4)),
+            excerpt: h.content.slice(0, 400),
+          }));
+        },
+      }),
+      list_categories_and_tags: tool({
+        description: 'Inspect the hierarchical category tree and tag inventory.',
+        inputSchema: z.object({}),
+        execute: async () => {
+          const [categories, tags] = await Promise.all([
+            getCategoryTreeWithCounts(db),
+            listTagsWithCounts(db),
+          ]);
+          return { categories, tags };
+        },
+      }),
+    };
 
     let fullAnswer = '';
-    for await (const delta of streamResult.textStream) {
-      if (signal?.aborted) break;
-      fullAnswer += delta;
-      emit({ event: 'token', data: { text: delta } });
+    let fullReasoning = '';
+
+    const runSynthesisStream = async (withTools: boolean) => {
+      const streamResult = streamText({
+        model: llm,
+        system: systemPrompt,
+        messages: [...cleanHistory, { role: 'user' as const, content: userPrompt }],
+        ...(withTools ? { tools: synthesisTools, stopWhen: stepCountIs(5) } : {}),
+        abortSignal: signal,
+      });
+
+      const splitter = createThinkTagSplitter(
+        (reasoningDelta) => {
+          fullReasoning += reasoningDelta;
+          emit({ event: 'reasoning', data: { text: reasoningDelta } });
+        },
+        (answerDelta) => {
+          fullAnswer += answerDelta;
+          emit({ event: 'token', data: { text: answerDelta } });
+        },
+      );
+
+      for await (const part of streamResult.fullStream) {
+        if (signal?.aborted) break;
+
+        switch (part.type) {
+          case 'reasoning-delta':
+            if (part.text) {
+              fullReasoning += part.text;
+              emit({ event: 'reasoning', data: { text: part.text } });
+            }
+            break;
+
+          case 'tool-call':
+            emitToolCall(
+              part.toolCallId,
+              part.toolName,
+              part.input,
+              iterationsUsed,
+              'synthesis',
+            );
+            break;
+
+          case 'tool-result':
+            emitToolResult(
+              part.toolCallId,
+              part.toolName,
+              part.output,
+              iterationsUsed,
+              'synthesis',
+              false,
+            );
+            break;
+
+          case 'tool-error':
+            emitToolResult(
+              part.toolCallId,
+              part.toolName,
+              formatProviderError(part.error),
+              iterationsUsed,
+              'synthesis',
+              true,
+            );
+            break;
+
+          case 'text-delta':
+            if (part.text) {
+              splitter.push(part.text);
+            }
+            break;
+
+          case 'error':
+            throw part.error;
+        }
+      }
+
+      splitter.flush();
+    };
+
+    try {
+      await runSynthesisStream(true);
+    } catch (streamErr: any) {
+      if (signal?.aborted) throw streamErr;
+      // If no answer/reasoning was emitted yet and provider rejected tool declarations, retry without tools
+      if (!fullAnswer && !fullReasoning) {
+        console.warn(
+          '[Synthesis Fallback] Retrying stream without tool definitions after error:',
+          formatProviderError(streamErr),
+        );
+        await runSynthesisStream(false);
+      } else {
+        throw streamErr;
+      }
+    }
+
+    if (fullReasoning.trim().length > 0) {
+      trace.push({
+        step: 'reasoning',
+        iteration: iterationsUsed,
+        text: fullReasoning.trim(),
+      });
     }
 
     const assistantMsg = await addMessage(db, {

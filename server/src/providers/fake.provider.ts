@@ -357,15 +357,86 @@ export class FakeLanguageModel extends MockLanguageModelV4 {
       doStream: async (options) => {
         const promptText = extractPromptText(options);
         const override = activeFakeOverrideHook?.({ promptText, options });
+        const isReasoner = /reason|think/i.test(modelId);
+
+        const hasToolResultsInPrompt = options.prompt.some((m) => m.role === 'tool');
+        const sources = parseSourceBlocks(promptText);
+        const hasReadLinesTool = Boolean(
+          options.tools?.some((t) => t.name === 'read_document_lines'),
+        );
+
+        // When acting as a reasoner with tools attached on first synthesis step, emit reasoning + a real tool call
+        if (
+          override === undefined &&
+          isReasoner &&
+          hasReadLinesTool &&
+          !hasToolResultsInPrompt &&
+          sources.length > 0
+        ) {
+          const topSrc = sources[0];
+          const reasonId = 'fake-reason-0';
+          const reasoningText = [
+            `Evaluating ${sources.length} retrieved source chunk(s) for the question.`,
+            `Top candidate is "${topSrc.title}" (lines ${topSrc.startLine}-${topSrc.endLine}).`,
+            `Calling read_document_lines to verify exact surrounding lines before synthesizing the cited response.`,
+          ].join(' ');
+          const reasonTokens = reasoningText.split(/(\s+)/).filter(Boolean);
+
+          const stream = new ReadableStream<LanguageModelV4StreamPart>({
+            start(controller) {
+              controller.enqueue({ type: 'stream-start', warnings: [] });
+              controller.enqueue({ type: 'reasoning-start', id: reasonId });
+              for (const tok of reasonTokens) {
+                controller.enqueue({ type: 'reasoning-delta', id: reasonId, delta: tok });
+              }
+              controller.enqueue({ type: 'reasoning-end', id: reasonId });
+              controller.enqueue({
+                type: 'tool-call',
+                toolCallId: 'fake-call-read-lines-1',
+                toolName: 'read_document_lines',
+                input: JSON.stringify({
+                  documentId: topSrc.docId,
+                  startLine: Math.max(1, topSrc.startLine),
+                  endLine: topSrc.endLine + 2,
+                }),
+              });
+              controller.enqueue({
+                type: 'finish',
+                finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
+                usage: ZERO_USAGE,
+              });
+              controller.close();
+            },
+          });
+
+          return { stream };
+        }
+
         const fullText =
           override !== null && override !== undefined ? override : buildFakeAnswerText(promptText);
 
         const tokens = fullText.split(/(\s+)/).filter(Boolean);
         const id = 'fake-text-0';
+        const reasonId = 'fake-reason-1';
+        const postToolReasoning = isReasoner
+          ? hasToolResultsInPrompt
+            ? 'Verified the exact source lines returned by read_document_lines. Ready to write a grounded, line-cited answer.'
+            : 'Reviewed retrieved sources and confirmed exact line ranges for citation.'
+          : '';
+        const reasonTokens = postToolReasoning
+          ? postToolReasoning.split(/(\s+)/).filter(Boolean)
+          : [];
 
         const stream = new ReadableStream<LanguageModelV4StreamPart>({
           start(controller) {
             controller.enqueue({ type: 'stream-start', warnings: [] });
+            if (reasonTokens.length > 0) {
+              controller.enqueue({ type: 'reasoning-start', id: reasonId });
+              for (const tok of reasonTokens) {
+                controller.enqueue({ type: 'reasoning-delta', id: reasonId, delta: tok });
+              }
+              controller.enqueue({ type: 'reasoning-end', id: reasonId });
+            }
             controller.enqueue({ type: 'text-start', id });
             for (const tok of tokens) {
               controller.enqueue({ type: 'text-delta', id, delta: tok });

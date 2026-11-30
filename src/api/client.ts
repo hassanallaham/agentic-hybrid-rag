@@ -209,6 +209,22 @@ export interface ChatStreamHandlers {
     confidence: number;
     missingInformation: string | null;
   }) => void;
+  onToolCall?: (data: {
+    toolCallId: string;
+    toolName: string;
+    input: unknown;
+    iteration: number;
+    phase: 'retrieval' | 'synthesis';
+  }) => void;
+  onToolResult?: (data: {
+    toolCallId: string;
+    toolName: string;
+    output: unknown;
+    isError?: boolean;
+    iteration: number;
+    phase: 'retrieval' | 'synthesis';
+  }) => void;
+  onReasoning?: (data: { text: string }) => void;
   onCitations?: (data: { citations: CitationItem[] }) => void;
   onToken?: (data: { text: string }) => void;
   onDone?: (data: { conversationId: number; messageId: number; iterationsUsed: number }) => void;
@@ -293,6 +309,15 @@ export async function streamChat(
         break;
       case 'grade':
         handlers.onGrade?.(parsed);
+        break;
+      case 'tool_call':
+        handlers.onToolCall?.(parsed);
+        break;
+      case 'tool_result':
+        handlers.onToolResult?.(parsed);
+        break;
+      case 'reasoning':
+        handlers.onReasoning?.(parsed);
         break;
       case 'citations':
         handlers.onCitations?.(parsed);

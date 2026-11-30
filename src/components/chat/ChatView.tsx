@@ -2,17 +2,23 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
+  Brain,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   FileSearch,
+  Loader2,
   MessageSquarePlus,
   Send,
   SlidersHorizontal,
   Square,
   Trash2,
+  Wrench,
+  XCircle,
 } from 'lucide-react';
 import { api, streamChat } from '../../api/client';
 import type {
+  AgentTraceStep,
   CitationItem,
   ConversationRow,
   FlatCategory,
@@ -27,11 +33,257 @@ interface ChatViewProps {
   onEditPost?: (docId: number) => void;
 }
 
-interface LiveTraceStep {
-  kind: 'status' | 'subqueries' | 'search_results' | 'grade';
+interface ToolExecutionRecord {
+  toolCallId: string;
+  toolName: string;
   iteration: number;
-  summary: string;
-  detail?: string;
+  phase: 'retrieval' | 'synthesis';
+  input: unknown;
+  output?: unknown;
+  status: 'running' | 'done' | 'error';
+}
+
+function summarizeToolOutput(toolName: string, output: unknown, status: 'running' | 'done' | 'error'): string {
+  if (status === 'running') return 'Running...';
+  if (status === 'error') {
+    return typeof output === 'string' ? output.slice(0, 100) : 'Tool error';
+  }
+  if (!output || typeof output !== 'object') {
+    return output !== undefined ? String(output).slice(0, 80) : 'Completed';
+  }
+  const obj = output as Record<string, any>;
+  switch (toolName) {
+    case 'rewrite_query':
+      return Array.isArray(obj.subQueries)
+        ? `${obj.subQueries.length} sub-quer${obj.subQueries.length === 1 ? 'y' : 'ies'}`
+        : 'Rewritten';
+    case 'hybrid_search':
+      return `${obj.totalPool ?? 0} pool · ${obj.newChunks ?? 0} new`;
+    case 'rerank_candidates':
+      return Array.isArray(obj.topRanked) ? `Top ${obj.topRanked.length} reranked` : 'Reranked';
+    case 'grade_results':
+      return `${obj.isSufficient ? 'Sufficient' : 'Insufficient'} · ${Math.round((Number(obj.confidence) || 0) * 100)}%`;
+    case 'read_document_lines':
+      return obj.startLine && obj.endLine
+        ? `Lines ${obj.startLine}-${obj.endLine}`
+        : obj.error
+          ? String(obj.error)
+          : 'Lines read';
+    case 'search_knowledge_base':
+      return Array.isArray(output) ? `${output.length} hits` : 'Searched';
+    case 'list_categories_and_tags':
+      return 'Taxonomy loaded';
+    default:
+      return 'Completed';
+  }
+}
+
+function extractSavedToolExecutions(trace: AgentTraceStep[] | null | undefined): {
+  tools: ToolExecutionRecord[];
+  reasoningText: string;
+} {
+  if (!trace || trace.length === 0) {
+    return { tools: [], reasoningText: '' };
+  }
+
+  const byId = new Map<string, ToolExecutionRecord>();
+  const ordered: ToolExecutionRecord[] = [];
+  const reasoningParts: string[] = [];
+
+  for (const item of trace) {
+    if (item.step === 'reasoning' && item.text) {
+      reasoningParts.push(item.text);
+    } else if (item.step === 'tool_call' && item.toolCallId && item.toolName) {
+      const rec: ToolExecutionRecord = {
+        toolCallId: item.toolCallId,
+        toolName: item.toolName,
+        iteration: item.iteration,
+        phase: item.phase ?? 'retrieval',
+        input: item.input,
+        status: 'running',
+      };
+      byId.set(item.toolCallId, rec);
+      ordered.push(rec);
+    } else if (item.step === 'tool_result' && item.toolCallId) {
+      const existing = byId.get(item.toolCallId);
+      if (existing) {
+        existing.output = item.output;
+        existing.status = item.isError ? 'error' : 'done';
+      } else if (item.toolName) {
+        const rec: ToolExecutionRecord = {
+          toolCallId: item.toolCallId,
+          toolName: item.toolName,
+          iteration: item.iteration,
+          phase: item.phase ?? 'retrieval',
+          input: undefined,
+          output: item.output,
+          status: item.isError ? 'error' : 'done',
+        };
+        byId.set(item.toolCallId, rec);
+        ordered.push(rec);
+      }
+    }
+  }
+
+  return { tools: ordered, reasoningText: reasoningParts.join('\n') };
+}
+
+function ToolCallsPanel({
+  tools,
+  defaultExpanded = false,
+  title,
+}: {
+  tools: ToolExecutionRecord[];
+  defaultExpanded?: boolean;
+  title?: string;
+}) {
+  const [expanded, setExpanded] = useState(defaultExpanded);
+  const [openToolIds, setOpenToolIds] = useState<Set<string>>(new Set());
+
+  if (tools.length === 0) return null;
+
+  const toggleItem = (id: string) => {
+    setOpenToolIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  return (
+    <div className="rounded-lg border border-slate-200 bg-slate-50/80 dark:border-slate-800 dark:bg-slate-950/70">
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium text-slate-700 hover:text-slate-900 dark:text-slate-300 dark:hover:text-slate-100"
+      >
+        <span className="inline-flex items-center gap-1.5">
+          {expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+          <Wrench className="h-3.5 w-3.5 text-slate-500" />
+          <span>{title || `Tool Calls & Responses (${tools.length})`}</span>
+        </span>
+        <span className="tabular-nums text-[11px] text-slate-500">
+          {tools.filter((t) => t.status === 'running').length > 0
+            ? 'In progress'
+            : `${tools.length} completed`}
+        </span>
+      </button>
+
+      {expanded && (
+        <div className="divide-y divide-slate-200/80 border-t border-slate-200/80 dark:divide-slate-800 dark:border-slate-800">
+          {tools.map((t) => {
+            const isOpen = openToolIds.has(t.toolCallId);
+            const summary = summarizeToolOutput(t.toolName, t.output, t.status);
+            return (
+              <div key={t.toolCallId} className="px-3 py-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() => toggleItem(t.toolCallId)}
+                  className="flex w-full items-center justify-between gap-2 text-left"
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    {t.status === 'running' ? (
+                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-blue-600 dark:text-blue-400" />
+                    ) : t.status === 'error' ? (
+                      <XCircle className="h-3.5 w-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
+                    ) : (
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                    )}
+                    <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
+                      {t.toolName}
+                    </span>
+                    <span className="text-[11px] text-slate-400">
+                      Iter {t.iteration} · {t.phase}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0 text-[11px] text-slate-500 dark:text-slate-400">
+                    <span className="max-w-[200px] truncate">{summary}</span>
+                    {isOpen ? (
+                      <ChevronDown className="h-3 w-3" />
+                    ) : (
+                      <ChevronRight className="h-3 w-3" />
+                    )}
+                  </div>
+                </button>
+
+                {isOpen && (
+                  <div className="mt-2 grid grid-cols-1 gap-2 lg:grid-cols-2">
+                    <div>
+                      <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                        Tool Input
+                      </div>
+                      <pre className="max-h-48 overflow-auto rounded border border-slate-200 bg-white p-2 font-mono text-[11px] text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
+                        {JSON.stringify(t.input ?? {}, null, 2)}
+                      </pre>
+                    </div>
+                    <div>
+                      <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                        Tool Response
+                      </div>
+                      <pre className="max-h-48 overflow-auto rounded border border-slate-200 bg-white p-2 font-mono text-[11px] text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
+                        {t.status === 'running'
+                          ? 'Waiting for tool response...'
+                          : JSON.stringify(t.output ?? null, null, 2)}
+                      </pre>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ReasoningPanel({
+  reasoning,
+  isStreaming = false,
+  defaultExpanded = false,
+}: {
+  reasoning: string;
+  isStreaming?: boolean;
+  defaultExpanded?: boolean;
+}) {
+  const [expanded, setExpanded] = useState(defaultExpanded);
+
+  useEffect(() => {
+    if (isStreaming && reasoning) {
+      setExpanded(true);
+    }
+  }, [isStreaming, reasoning]);
+
+  if (!reasoning.trim()) return null;
+
+  return (
+    <div className="rounded-lg border border-amber-200/80 bg-amber-50/50 dark:border-amber-900/60 dark:bg-amber-950/20">
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium text-amber-900 dark:text-amber-200"
+      >
+        <span className="inline-flex items-center gap-1.5">
+          {expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+          <Brain className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+          <span>Model Reasoning</span>
+        </span>
+        {isStreaming && (
+          <span className="inline-flex items-center gap-1 text-[11px] text-amber-700 dark:text-amber-300">
+            <Loader2 className="h-3 w-3 animate-spin" />
+            Thinking...
+          </span>
+        )}
+      </button>
+
+      {expanded && (
+        <div className="border-t border-amber-200/70 px-3 py-2.5 font-mono text-xs leading-relaxed whitespace-pre-wrap text-amber-950/85 dark:border-amber-900/50 dark:text-amber-100/85">
+          {reasoning}
+        </div>
+      )}
+    </div>
+  );
 }
 
 function injectCitationButtons(
@@ -40,30 +292,12 @@ function injectCitationButtons(
   onOpenCitation: (docId: number, startLine: number, endLine: number) => void,
 ) {
   const regex = /\[([^\]\n:]+):(\d+)(?:-(\d+))?\]/g;
-  const parts: Array<{ type: 'text'; value: string } | { type: 'cite'; label: string; title: string; start: number; end: number }> = [];
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
+  const hasMatch = regex.test(content);
 
-  while ((match = regex.exec(content)) !== null) {
-    if (match.index > lastIndex) {
-      parts.push({ type: 'text', value: content.slice(lastIndex, match.index) });
-    }
-    const title = match[1].trim();
-    const start = Number(match[2]);
-    const end = match[3] ? Number(match[3]) : start;
-    parts.push({ type: 'cite', label: match[0], title, start, end });
-    lastIndex = regex.lastIndex;
-  }
-
-  if (lastIndex < content.length) {
-    parts.push({ type: 'text', value: content.slice(lastIndex) });
-  }
-
-  if (parts.length === 1 && parts[0].type === 'text') {
+  if (!hasMatch) {
     return <Markdown remarkPlugins={[remarkGfm]}>{content}</Markdown>;
   }
 
-  // Render markdown per text segment or full markdown with clickable citation list below + inline links via custom anchor replacement
   const normalizedMarkdown = content.replace(
     /\[([^\]\n:]+):(\d+)(?:-(\d+))?\]/g,
     (_full, title, s, e) => {
@@ -131,10 +365,10 @@ export function ChatView({ categories, tags }: ChatViewProps) {
   // Streaming State
   const [isStreaming, setIsStreaming] = useState(false);
   const [liveStatus, setLiveStatus] = useState<string>('');
-  const [liveTrace, setLiveTrace] = useState<LiveTraceStep[]>([]);
+  const [liveTools, setLiveTools] = useState<ToolExecutionRecord[]>([]);
+  const [liveReasoning, setLiveReasoning] = useState<string>('');
   const [liveAnswer, setLiveAnswer] = useState<string>('');
   const [liveCitations, setLiveCitations] = useState<CitationItem[]>([]);
-  const [traceExpanded, setTraceExpanded] = useState(true);
   const [streamError, setStreamError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -157,7 +391,7 @@ export function ChatView({ categories, tags }: ChatViewProps) {
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, liveAnswer, liveTrace]);
+  }, [messages, liveAnswer, liveReasoning, liveTools]);
 
   const openConversation = async (id: number) => {
     setActiveConvId(id);
@@ -172,7 +406,8 @@ export function ChatView({ categories, tags }: ChatViewProps) {
     setActiveConvId(null);
     setMessages([]);
     setLiveAnswer('');
-    setLiveTrace([]);
+    setLiveReasoning('');
+    setLiveTools([]);
     setLiveCitations([]);
     setStreamError(null);
   };
@@ -201,10 +436,10 @@ export function ChatView({ categories, tags }: ChatViewProps) {
     setStreamError(null);
     setIsStreaming(true);
     setLiveStatus('Initializing agent...');
-    setLiveTrace([]);
+    setLiveTools([]);
+    setLiveReasoning('');
     setLiveAnswer('');
     setLiveCitations([]);
-    setTraceExpanded(true);
 
     const optimisticUserMsg: MessageRow = {
       id: Date.now(),
@@ -238,38 +473,47 @@ export function ChatView({ categories, tags }: ChatViewProps) {
           onStatus: (d) => {
             setLiveStatus(d.message);
           },
-          onSubqueries: (d) => {
-            setLiveTrace((prev) => [
+          onToolCall: (d) => {
+            setLiveTools((prev) => [
               ...prev,
               {
-                kind: 'subqueries',
+                toolCallId: d.toolCallId,
+                toolName: d.toolName,
                 iteration: d.iteration,
-                summary: `Iteration ${d.iteration}: Rewrote into ${d.queries.length} sub-queries`,
-                detail: d.queries.join('  |  '),
+                phase: d.phase,
+                input: d.input,
+                status: 'running',
               },
             ]);
           },
-          onSearchResults: (d) => {
-            setLiveTrace((prev) => [
-              ...prev,
-              {
-                kind: 'search_results',
-                iteration: d.iteration,
-                summary: `Hybrid search pool: ${d.count} chunks (${d.newChunks} new)`,
-              },
-            ]);
+          onToolResult: (d) => {
+            setLiveTools((prev) => {
+              const idx = prev.findIndex((t) => t.toolCallId === d.toolCallId);
+              if (idx === -1) {
+                return [
+                  ...prev,
+                  {
+                    toolCallId: d.toolCallId,
+                    toolName: d.toolName,
+                    iteration: d.iteration,
+                    phase: d.phase,
+                    input: undefined,
+                    output: d.output,
+                    status: d.isError ? 'error' : 'done',
+                  },
+                ];
+              }
+              const copy = [...prev];
+              copy[idx] = {
+                ...copy[idx],
+                output: d.output,
+                status: d.isError ? 'error' : 'done',
+              };
+              return copy;
+            });
           },
-          onGrade: (d) => {
-            setLiveTrace((prev) => [
-              ...prev,
-              {
-                kind: 'grade',
-                iteration: d.iteration,
-                summary: d.isSufficient
-                  ? `Grader: Evidence sufficient (${Math.round(d.confidence * 100)}% confidence)`
-                  : `Grader: Insufficient (${d.missingInformation ?? 'refining search'})`,
-              },
-            ]);
+          onReasoning: (d) => {
+            setLiveReasoning((prev) => prev + d.text);
           },
           onCitations: (d) => {
             setLiveCitations(d.citations);
@@ -284,7 +528,8 @@ export function ChatView({ categories, tags }: ChatViewProps) {
             const convData = await api.getConversation(d.conversationId);
             setMessages(convData.messages);
             setLiveAnswer('');
-            setLiveTrace([]);
+            setLiveReasoning('');
+            setLiveTools([]);
             setLiveCitations([]);
             setLiveStatus('');
           },
@@ -495,7 +740,7 @@ export function ChatView({ categories, tags }: ChatViewProps) {
                   Ask the Agentic Hybrid RAG Assistant
                 </h2>
                 <p className="mt-2 text-sm leading-relaxed text-slate-600 dark:text-slate-400">
-                  Your question is expanded into complementary semantic and keyword sub-queries, searched across SQLite vector embeddings and FTS5 indexes, graded for sufficiency, and answered with clickable line-number citations.
+                  Inspect every step live: query expansion, hybrid vector + FTS5 tool calls and JSON responses, model reasoning (when using a reasoning model), and the streamed answer with clickable line-number citations.
                 </p>
                 <div className="mt-5 flex flex-wrap gap-2">
                   {[
@@ -516,109 +761,102 @@ export function ChatView({ categories, tags }: ChatViewProps) {
               </div>
             )}
 
-            {messages.map((msg) => (
-              <div
-                key={msg.id}
-                className={msg.role === 'user' ? 'flex justify-end' : 'space-y-3'}
-              >
-                {msg.role === 'user' ? (
-                  <div className="max-w-xl rounded-xl bg-slate-900 px-4 py-3 text-sm text-white dark:bg-blue-600">
-                    {msg.content}
-                  </div>
-                ) : (
-                  <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-                    {msg.agent_trace && msg.agent_trace.length > 0 && (
-                      <details className="mb-4 rounded-lg border border-slate-100 bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
-                        <summary className="cursor-pointer font-medium text-slate-700 dark:text-slate-300">
-                          Agent Retrieval Trace ({msg.agent_trace.length} steps)
-                        </summary>
-                        <div className="mt-2 space-y-1.5 font-mono text-[11px]">
-                          {msg.agent_trace.map((t, idx) => (
-                            <div key={idx} className="truncate">
-                              Iter {t.iteration} · {t.step}
-                              {t.queries ? `: ${t.queries.join(' | ')}` : ''}
-                              {t.isSufficient !== undefined
-                                ? `: sufficient=${String(t.isSufficient)} (${Math.round((t.confidence ?? 0) * 100)}%)`
-                                : ''}
-                            </div>
-                          ))}
-                        </div>
-                      </details>
-                    )}
+            {messages.map((msg) => {
+              const saved =
+                msg.role === 'assistant'
+                  ? extractSavedToolExecutions(msg.agent_trace)
+                  : { tools: [], reasoningText: '' };
 
-                    <div className="prose prose-slate dark:prose-invert max-w-none text-sm leading-relaxed">
-                      {injectCitationButtons(
-                        msg.content,
-                        msg.citations ?? [],
-                        (docId, startLine, endLine) =>
-                          setViewerTarget({ documentId: docId, startLine, endLine }),
-                      )}
+              return (
+                <div
+                  key={msg.id}
+                  className={msg.role === 'user' ? 'flex justify-end' : 'space-y-3'}
+                >
+                  {msg.role === 'user' ? (
+                    <div className="max-w-xl rounded-xl bg-slate-900 px-4 py-3 text-sm text-white dark:bg-blue-600">
+                      {msg.content}
                     </div>
+                  ) : (
+                    <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+                      {saved.tools.length > 0 && (
+                        <ToolCallsPanel
+                          tools={saved.tools}
+                          defaultExpanded={false}
+                          title={`Agent Tool Execution Trace (${saved.tools.length} tools)`}
+                        />
+                      )}
 
-                    {msg.citations && msg.citations.length > 0 && (
-                      <div className="mt-4 border-t border-slate-100 pt-3 dark:border-slate-800">
-                        <div className="mb-2 text-xs font-medium text-slate-500 dark:text-slate-400">
-                          Verified Sources (click to inspect exact lines)
-                        </div>
-                        <div className="flex flex-wrap gap-2">
-                          {msg.citations.map((c) => (
-                            <button
-                              key={`${c.chunkId}-${c.startLine}`}
-                              type="button"
-                              onClick={() =>
-                                setViewerTarget({
-                                  documentId: c.documentId,
-                                  startLine: c.startLine,
-                                  endLine: c.endLine,
-                                })
-                              }
-                              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-700 hover:border-blue-400 hover:bg-blue-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-blue-600"
-                            >
-                              <FileSearch className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
-                              <span className="font-medium">{c.title}</span>
-                              <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                                L{c.startLine}-{c.endLine}
-                              </span>
-                            </button>
-                          ))}
-                        </div>
+                      {saved.reasoningText && (
+                        <ReasoningPanel reasoning={saved.reasoningText} defaultExpanded={false} />
+                      )}
+
+                      <div className="prose prose-slate dark:prose-invert max-w-none text-sm leading-relaxed">
+                        {injectCitationButtons(
+                          msg.content,
+                          msg.citations ?? [],
+                          (docId, startLine, endLine) =>
+                            setViewerTarget({ documentId: docId, startLine, endLine }),
+                        )}
                       </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            ))}
 
-            {/* Live Streaming Turn */}
-            {isStreaming && (
-              <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-                <div className="mb-3">
-                  <button
-                    type="button"
-                    onClick={() => setTraceExpanded((v) => !v)}
-                    className="flex items-center gap-2 text-xs font-medium text-blue-700 dark:text-blue-300"
-                  >
-                    {traceExpanded ? (
-                      <ChevronDown className="h-3.5 w-3.5" />
-                    ) : (
-                      <ChevronRight className="h-3.5 w-3.5" />
-                    )}
-                    <span>{liveStatus || 'Running agentic pipeline...'}</span>
-                  </button>
-
-                  {traceExpanded && liveTrace.length > 0 && (
-                    <div className="mt-2 space-y-1 rounded-lg border border-slate-100 bg-slate-50 p-3 font-mono text-[11px] text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
-                      {liveTrace.map((t, i) => (
-                        <div key={i}>
-                          <div>{t.summary}</div>
-                          {t.detail && (
-                            <div className="pl-3 text-slate-500 dark:text-slate-500">{t.detail}</div>
-                          )}
+                      {msg.citations && msg.citations.length > 0 && (
+                        <div className="mt-4 border-t border-slate-100 pt-3 dark:border-slate-800">
+                          <div className="mb-2 text-xs font-medium text-slate-500 dark:text-slate-400">
+                            Verified Sources (click to inspect exact lines)
+                          </div>
+                          <div className="flex flex-wrap gap-2">
+                            {msg.citations.map((c) => (
+                              <button
+                                key={`${c.chunkId}-${c.startLine}`}
+                                type="button"
+                                onClick={() =>
+                                  setViewerTarget({
+                                    documentId: c.documentId,
+                                    startLine: c.startLine,
+                                    endLine: c.endLine,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-700 hover:border-blue-400 hover:bg-blue-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-blue-600"
+                              >
+                                <FileSearch className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                                <span className="font-medium">{c.title}</span>
+                                <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                                  L{c.startLine}-{c.endLine}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
                         </div>
-                      ))}
+                      )}
                     </div>
                   )}
                 </div>
+              );
+            })}
+
+            {/* Live Streaming Turn */}
+            {isStreaming && (
+              <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+                <div className="flex items-center gap-2 text-xs font-medium text-blue-700 dark:text-blue-300">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <span>{liveStatus || 'Running agentic pipeline...'}</span>
+                </div>
+
+                {liveTools.length > 0 && (
+                  <ToolCallsPanel
+                    tools={liveTools}
+                    defaultExpanded={true}
+                    title={`Live Tool Calls & Responses (${liveTools.length})`}
+                  />
+                )}
+
+                {liveReasoning && (
+                  <ReasoningPanel
+                    reasoning={liveReasoning}
+                    isStreaming={!liveAnswer}
+                    defaultExpanded={true}
+                  />
+                )}
 
                 {liveAnswer && (
                   <div className="prose prose-slate dark:prose-invert max-w-none text-sm leading-relaxed">
@@ -628,6 +866,36 @@ export function ChatView({ categories, tags }: ChatViewProps) {
                       (docId, startLine, endLine) =>
                         setViewerTarget({ documentId: docId, startLine, endLine }),
                     )}
+                  </div>
+                )}
+
+                {liveCitations.length > 0 && (
+                  <div className="border-t border-slate-100 pt-3 dark:border-slate-800">
+                    <div className="mb-2 text-xs font-medium text-slate-500 dark:text-slate-400">
+                      Retrieved Sources ({liveCitations.length})
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {liveCitations.map((c) => (
+                        <button
+                          key={`${c.chunkId}-${c.startLine}`}
+                          type="button"
+                          onClick={() =>
+                            setViewerTarget({
+                              documentId: c.documentId,
+                              startLine: c.startLine,
+                              endLine: c.endLine,
+                            })
+                          }
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-700 hover:border-blue-400 hover:bg-blue-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                        >
+                          <FileSearch className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                          <span className="font-medium">{c.title}</span>
+                          <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                            L{c.startLine}-{c.endLine}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 )}
               </div>
