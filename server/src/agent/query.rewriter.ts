@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { AppSettings } from '../db/repositories/settingsRepo.ts';
-import { getUtilityLlm } from '../providers/llm.factory.ts';
+import { getEffectiveUtilityConfig, getUtilityLlm } from '../providers/llm.factory.ts';
 import { generateStructuredObject } from '../providers/structured.ts';
 
 const RewriteSchema = z.object({
@@ -24,6 +24,7 @@ export async function rewriteQueries(
     abortSignal?: AbortSignal;
   } = {},
 ): Promise<RewriteResult> {
+  const utilityCfg = getEffectiveUtilityConfig(settings);
   const model = getUtilityLlm(settings);
 
   const historySummary =
@@ -51,6 +52,7 @@ export async function rewriteQueries(
       schema: RewriteSchema,
       schemaHint: '{"reasoning": "string", "subQueries": ["query 1", "query 2"]}',
       prompt,
+      disableReasoning: Boolean(utilityCfg.disableReasoning),
       abortSignal: opts.abortSignal,
     });
 

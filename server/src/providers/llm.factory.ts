@@ -5,6 +5,7 @@ import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { generateText, type LanguageModel } from 'ai';
 import type { AppSettings, ProviderEndpointConfig } from '../db/repositories/settingsRepo.ts';
 import { FakeLanguageModel } from './fake.provider.ts';
+import { stripThinkBlocks } from './structured.ts';
 
 function resolveApiKey(cfg: ProviderEndpointConfig): string {
   if (cfg.apiKey && cfg.apiKey.trim()) return cfg.apiKey.trim();
@@ -77,6 +78,7 @@ export function createLanguageModel(cfg: ProviderEndpointConfig): LanguageModel 
         name: 'openai-compatible',
         baseURL: normalizeV1BaseUrl(cfg.baseUrl, 'http://localhost:8000/v1'),
         apiKey: apiKey || 'compatible-key',
+        supportsStructuredOutputs: true,
       });
       return compat.chatModel(cfg.model || 'default');
     }
@@ -86,6 +88,7 @@ export function createLanguageModel(cfg: ProviderEndpointConfig): LanguageModel 
         name: 'ollama',
         baseURL: normalizeV1BaseUrl(cfg.baseUrl, 'http://localhost:11434/v1'),
         apiKey: apiKey || 'ollama',
+        supportsStructuredOutputs: true,
       });
       return ollama.chatModel(cfg.model || 'llama3.2');
     }
@@ -95,6 +98,7 @@ export function createLanguageModel(cfg: ProviderEndpointConfig): LanguageModel 
         name: 'lm-studio',
         baseURL: normalizeV1BaseUrl(cfg.baseUrl, 'http://localhost:1234/v1'),
         apiKey: apiKey || 'lm-studio',
+        supportsStructuredOutputs: true,
       });
       return lmStudio.chatModel(cfg.model || 'local-model');
     }
@@ -104,6 +108,7 @@ export function createLanguageModel(cfg: ProviderEndpointConfig): LanguageModel 
         name: 'llama-cpp',
         baseURL: normalizeV1BaseUrl(cfg.baseUrl, 'http://localhost:8080/v1'),
         apiKey: apiKey || 'llama-cpp',
+        supportsStructuredOutputs: true,
       });
       return llamaCpp.chatModel(cfg.model || 'local-gguf');
     }
@@ -113,15 +118,16 @@ export function createLanguageModel(cfg: ProviderEndpointConfig): LanguageModel 
   }
 }
 
+export function getEffectiveUtilityConfig(settings: AppSettings): ProviderEndpointConfig {
+  return settings.utilityLlm.enabled ? settings.utilityLlm : settings.llm;
+}
+
 export function getPrimaryLlm(settings: AppSettings): LanguageModel {
   return createLanguageModel(settings.llm);
 }
 
 export function getUtilityLlm(settings: AppSettings): LanguageModel {
-  if (settings.utilityLlm.enabled) {
-    return createLanguageModel(settings.utilityLlm);
-  }
-  return createLanguageModel(settings.llm);
+  return createLanguageModel(getEffectiveUtilityConfig(settings));
 }
 
 export function getVisionLlm(settings: AppSettings): LanguageModel | null {
@@ -172,14 +178,22 @@ export async function testLlmConnection(cfg: ProviderEndpointConfig): Promise<{
   sample: string;
 }> {
   const model = createLanguageModel(cfg);
+  const disableReasoning = Boolean(cfg.disableReasoning);
   const res = await generateText({
     model,
+    ...(disableReasoning
+      ? {
+          system: 'Reply directly without reasoning or <think> tags. /no_think',
+          reasoning: 'none' as const,
+        }
+      : {}),
     prompt: 'Reply with OK in one short phrase.',
   });
+  const text = disableReasoning ? stripThinkBlocks(res.text) : res.text.trim();
   return {
     ok: true,
     provider: cfg.provider,
     model: cfg.model,
-    sample: res.text.trim().slice(0, 120),
+    sample: text.slice(0, 120),
   };
 }

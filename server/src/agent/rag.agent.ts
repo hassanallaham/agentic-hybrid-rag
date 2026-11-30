@@ -566,12 +566,18 @@ export async function runAgenticRag(input: RunAgentRagInput): Promise<void> {
             .join('\n\n')
         : 'No matching sources found.';
 
+    const disableReasoning = Boolean(settings.llm.disableReasoning);
     const systemPrompt = [
       'You are an accurate, grounded knowledge assistant.',
       'Answer the user question strictly using the provided sources or verified tool outputs.',
       'Cite every factual claim inline using exact format `[<Title>:<start_line>-<end_line>]` matching the source header (for example: `[architecture.md:42-68]`).',
       'You also have read-only tools (`read_document_lines`, `search_knowledge_base`, `list_categories_and_tags`) if you need surrounding lines or taxonomy details.',
       'If the provided sources do not contain enough evidence to fully answer the question, state clearly what is missing without fabricating facts.',
+      ...(disableReasoning
+        ? [
+            'Respond directly with the final cited answer without internal reasoning, chain-of-thought, or <think> tags. /no_think',
+          ]
+        : []),
     ].join(' ');
 
     const userPrompt = [
@@ -649,17 +655,19 @@ export async function runAgenticRag(input: RunAgentRagInput): Promise<void> {
     let fullAnswer = '';
     let fullReasoning = '';
 
-    const runSynthesisStream = async (withTools: boolean) => {
+    const runSynthesisStream = async (withTools: boolean, includeReasoningNone = disableReasoning) => {
       const streamResult = streamText({
         model: llm,
         system: systemPrompt,
         messages: [...cleanHistory, { role: 'user' as const, content: userPrompt }],
         ...(withTools ? { tools: synthesisTools, stopWhen: stepCountIs(5) } : {}),
+        ...(includeReasoningNone ? { reasoning: 'none' as const } : {}),
         abortSignal: signal,
       });
 
       const splitter = createThinkTagSplitter(
         (reasoningDelta) => {
+          if (disableReasoning) return;
           fullReasoning += reasoningDelta;
           emit({ event: 'reasoning', data: { text: reasoningDelta } });
         },
@@ -674,7 +682,7 @@ export async function runAgenticRag(input: RunAgentRagInput): Promise<void> {
 
         switch (part.type) {
           case 'reasoning-delta':
-            if (part.text) {
+            if (part.text && !disableReasoning) {
               fullReasoning += part.text;
               emit({ event: 'reasoning', data: { text: part.text } });
             }
@@ -727,16 +735,16 @@ export async function runAgenticRag(input: RunAgentRagInput): Promise<void> {
     };
 
     try {
-      await runSynthesisStream(true);
+      await runSynthesisStream(true, disableReasoning);
     } catch (streamErr: any) {
       if (signal?.aborted) throw streamErr;
-      // If no answer/reasoning was emitted yet and provider rejected tool declarations, retry without tools
+      // If no answer/reasoning was emitted yet and provider rejected tool declarations or reasoning_effort, retry cleanly
       if (!fullAnswer && !fullReasoning) {
         console.warn(
-          '[Synthesis Fallback] Retrying stream without tool definitions after error:',
+          '[Synthesis Fallback] Retrying stream without tool declarations after error:',
           formatProviderError(streamErr),
         );
-        await runSynthesisStream(false);
+        await runSynthesisStream(false, false);
       } else {
         throw streamErr;
       }

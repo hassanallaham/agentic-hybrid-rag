@@ -357,7 +357,7 @@ export class FakeLanguageModel extends MockLanguageModelV4 {
       doStream: async (options) => {
         const promptText = extractPromptText(options);
         const override = activeFakeOverrideHook?.({ promptText, options });
-        const isReasoner = /reason|think/i.test(modelId);
+        const isReasoner = /reason|think/i.test(modelId) && options.reasoning !== 'none';
 
         const hasToolResultsInPrompt = options.prompt.some((m) => m.role === 'tool');
         const sources = parseSourceBlocks(promptText);

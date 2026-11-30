@@ -8,6 +8,7 @@ import { createCategory } from '../server/src/db/repositories/taxonomyRepo.ts';
 import { ingestPost } from '../server/src/ingestion/pipeline.ts';
 import { runAgenticRag, type AgentSseEvent } from '../server/src/agent/rag.agent.ts';
 import { setFakeOverrideHook } from '../server/src/providers/fake.provider.ts';
+import { extractJsonObject } from '../server/src/providers/structured.ts';
 
 describe('Agentic RAG State Machine, Auto-Classification & Tool APIs (Fake Providers)', () => {
   let db: DB;
@@ -311,5 +312,41 @@ describe('Agentic RAG State Machine, Auto-Classification & Tool APIs (Fake Provi
     expect(thinkReasoning).toBe('Checking the lines carefully before answering.');
     expect(thinkAnswer).not.toContain('<think>');
     expect(thinkAnswer).toContain('The document confirms exact line citations');
+  });
+
+  it('strips <think> blocks before JSON extraction and honors disableReasoning=true', async () => {
+    const parsed = extractJsonObject(
+      '<think>Evaluating {braces} inside reasoning before outputting JSON.</think>\n```json\n{"reasoning":"ok","subQueries":["hybrid search"]}\n```',
+    ) as { reasoning: string; subQueries: string[] };
+    expect(parsed.reasoning).toBe('ok');
+    expect(parsed.subQueries).toEqual(['hybrid search']);
+
+    await ingestPost(db, {
+      title: 'Reasoning Control Note',
+      markdownContent: 'Reasoning can be disabled per provider via settings.llm.disableReasoning.',
+    });
+
+    const baseSettings = await getSettings(db);
+    let sawNoThinkDirective = false;
+    setFakeOverrideHook(({ promptText }) => {
+      if (promptText.includes('/no_think')) sawNoThinkDirective = true;
+      return null;
+    });
+
+    const events: AgentSseEvent[] = [];
+    await runAgenticRag({
+      db,
+      settings: {
+        ...baseSettings,
+        llm: { ...baseSettings.llm, model: 'fake-rag-reasoner-v1', disableReasoning: true },
+      },
+      question: 'How is reasoning disabled?',
+      emit: (e) => events.push(e),
+    });
+
+    expect(sawNoThinkDirective).toBe(true);
+    expect(events.some((e) => e.event === 'reasoning')).toBe(false);
+    expect(events.some((e) => e.event === 'token')).toBe(true);
+    expect(events.some((e) => e.event === 'done')).toBe(true);
   });
 });

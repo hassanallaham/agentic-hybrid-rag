@@ -97,11 +97,12 @@ npm start
 - **LLM & Vision Providers**:
   - Choose between `fake`, `openai`, `anthropic`, `google`, `openai-compatible`, `anthropic-compatible`, `ollama`, `lm-studio`, and `llama-cpp`.
   - Optionally enable a faster/cheaper **Utility LLM** (for query rewriting, grading, and auto-tagging) and a **Vision LLM** (for images and scanned PDFs).
+  - Toggle **Disable model reasoning / thinking** on the Primary LLM or Utility LLM (`reasoning: none` + `/no_think` directive) to suppress chain-of-thought reasoning on local/hybrid models (e.g. Qwen3/DeepSeek in LM Studio, Ollama, Gemini).
   - API keys are encrypted at rest with AES-256-GCM and always returned masked (`••••`) to the browser.
   - Use **Test Connection** to verify credentials/endpoints.
 - **Embeddings, Reranker & Guardrails**:
-  - Select an embedding provider and click **Activate & Probe Model** to register its dimension-locked `vec_chunks_m<id>` table.
-  - Click **Re-Index Pending Chunks** to backfill embeddings for existing chunks into the newly activated model without re-uploading or re-parsing files.
+  - Select an embedding provider, optionally set custom **Vector Dimensions** (or leave blank to auto-detect; supports API `dimensions` and Matryoshka L2 truncation), and click **Activate & Probe Model** to register or rebuild its dimension-locked `vec_chunks_m<id>` table.
+  - Click **Re-Index Pending Chunks** to backfill embeddings for existing chunks into the newly activated model/dimension without re-uploading or re-parsing files.
   - Tune `Max Agent Retries (1–5)`, `Top-K Evidence Chunks`, and ingestion auto-classification defaults.
 - **AI Agent Tool API Console**:
   - Inspect all JSON tool schemas and execute tools directly from the UI or via HTTP (`POST /api/agent/tools/execute`).

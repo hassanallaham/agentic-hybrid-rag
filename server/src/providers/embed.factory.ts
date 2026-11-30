@@ -107,31 +107,88 @@ export function createEmbeddingModel(cfg: AppSettings['embedding']): EmbeddingMo
   }
 }
 
+export function normalizeEmbeddingDimensions(vec: number[], targetDims?: number): number[] {
+  if (!targetDims || targetDims <= 0) return vec;
+  if (vec.length === targetDims) return vec;
+  if (vec.length < targetDims) {
+    throw new Error(
+      `Embedding model returned ${vec.length} dimensions, which is smaller than configured target (${targetDims}). Clear Vector Dimensions to auto-detect or choose <= ${vec.length}.`,
+    );
+  }
+  // Matryoshka prefix truncation + L2 normalization when endpoint returns larger vectors
+  const sliced = vec.slice(0, targetDims);
+  let normSq = 0;
+  for (let i = 0; i < sliced.length; i++) {
+    normSq += sliced[i] * sliced[i];
+  }
+  const norm = Math.sqrt(normSq);
+  if (!norm) return sliced;
+  return sliced.map((v) => v / norm);
+}
+
 export function createEmbedder(settings: AppSettings): EmbedderHandle {
   const cfg = settings.embedding;
   const reg = EMBEDDING_MODEL_REGISTRY[cfg.model];
   const maxTokens = cfg.maxTokens ?? reg?.maxTokens ?? 512;
+  const targetDims =
+    cfg.dimensions && Number.isFinite(cfg.dimensions) && cfg.dimensions > 0
+      ? Math.floor(cfg.dimensions)
+      : undefined;
+  const expectedDimensions =
+    targetDims ?? (cfg.provider === 'fake' ? (reg?.defaultDimensions ?? 384) : undefined);
   const model = createEmbeddingModel(cfg);
+
+  const runEmbed = async (text: string): Promise<number[]> => {
+    if (targetDims) {
+      try {
+        const res = await embed({ model, value: text, dimensions: targetDims });
+        return normalizeEmbeddingDimensions(res.embedding, targetDims);
+      } catch (err: any) {
+        if (err?.statusCode === 400 || err?.statusCode === 422) {
+          const fallback = await embed({ model, value: text });
+          return normalizeEmbeddingDimensions(fallback.embedding, targetDims);
+        }
+        throw err;
+      }
+    }
+    const res = await embed({ model, value: text });
+    return res.embedding;
+  };
+
+  const runEmbedMany = async (texts: string[]): Promise<number[][]> => {
+    if (texts.length === 0) return [];
+    const batchSize = 64;
+    const all: number[][] = [];
+    for (let i = 0; i < texts.length; i += batchSize) {
+      const slice = texts.slice(i, i + batchSize);
+      let batchEmbeddings: number[][];
+      if (targetDims) {
+        try {
+          const res = await embedMany({ model, values: slice, dimensions: targetDims });
+          batchEmbeddings = res.embeddings;
+        } catch (err: any) {
+          if (err?.statusCode === 400 || err?.statusCode === 422) {
+            const fallback = await embedMany({ model, values: slice });
+            batchEmbeddings = fallback.embeddings;
+          } else {
+            throw err;
+          }
+        }
+        all.push(...batchEmbeddings.map((v) => normalizeEmbeddingDimensions(v, targetDims)));
+      } else {
+        const res = await embedMany({ model, values: slice });
+        all.push(...res.embeddings);
+      }
+    }
+    return all;
+  };
 
   return {
     provider: cfg.provider,
     modelName: cfg.model,
     maxTokens,
-    expectedDimensions: cfg.dimensions ?? reg?.defaultDimensions,
-    embed: async (text: string) => {
-      const res = await embed({ model, value: text });
-      return res.embedding;
-    },
-    embedMany: async (texts: string[]) => {
-      if (texts.length === 0) return [];
-      const batchSize = 64;
-      const all: number[][] = [];
-      for (let i = 0; i < texts.length; i += batchSize) {
-        const slice = texts.slice(i, i + batchSize);
-        const res = await embedMany({ model, values: slice });
-        all.push(...res.embeddings);
-      }
-      return all;
-    },
+    expectedDimensions,
+    embed: runEmbed,
+    embedMany: runEmbedMany,
   };
 }

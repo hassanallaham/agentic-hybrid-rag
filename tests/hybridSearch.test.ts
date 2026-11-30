@@ -11,7 +11,7 @@ import {
 } from '../server/src/db/vectorTableManager.ts';
 import { ingestPost } from '../server/src/ingestion/pipeline.ts';
 import { hybridSearch } from '../server/src/agent/hybrid.search.ts';
-import { createEmbedder } from '../server/src/providers/embed.factory.ts';
+import { createEmbedder, normalizeEmbeddingDimensions } from '../server/src/providers/embed.factory.ts';
 
 describe('Hybrid Search (sqlite-vec + FTS5 + RRF) & Dynamic Embedding Dimensions', () => {
   let db: DB;
@@ -144,5 +144,62 @@ describe('Hybrid Search (sqlite-vec + FTS5 + RRF) & Dynamic Embedding Dimensions
     const m2Rows = await db('vec_chunks_m2').count<{ c: number }>('chunk_id as c').first();
     expect(Number(m1Rows?.c ?? 0)).toBe(0);
     expect(Number(m2Rows?.c ?? 0)).toBe(0);
+  });
+
+  it('allows overriding custom embedding dimensions on an existing model, truncating+normalizing and rebuilding vec0', async () => {
+    const truncated = normalizeEmbeddingDimensions(new Array(768).fill(0.5), 256);
+    expect(truncated).toHaveLength(256);
+    const norm = Math.sqrt(truncated.reduce((acc, v) => acc + v * v, 0));
+    expect(norm).toBeCloseTo(1.0, 5);
+
+    await ingestPost(db, {
+      title: 'Matryoshka Dimension Override Doc',
+      markdownContent: 'Custom embedding dimensions allow smaller vector tables with fast cosine similarity.',
+    });
+
+    let status = await getReindexStatus(db);
+    expect(status.activeModel?.dimensions).toBe(384);
+    expect(status.indexedChunks).toBe(1);
+
+    await updateSettings(db, {
+      embedding: {
+        provider: 'fake',
+        model: 'fake-embed-384',
+        dimensions: 128,
+        maxTokens: 512,
+      },
+    });
+
+    const updatedSettings = await getSettings(db);
+    expect(updatedSettings.embedding.dimensions).toBe(128);
+
+    const embedder128 = createEmbedder(updatedSettings);
+    const probe = await embedder128.embed('Custom embedding dimensions');
+    expect(probe).toHaveLength(128);
+
+    const rebuiltModel = await ensureEmbeddingModelTable(db, {
+      provider: 'fake',
+      modelName: 'fake-embed-384',
+      dimensions: 128,
+      maxTokens: 512,
+      setActive: true,
+    });
+    expect(rebuiltModel.dimensions).toBe(128);
+
+    status = await getReindexStatus(db);
+    expect(status.activeModel?.dimensions).toBe(128);
+    expect(status.indexedChunks).toBe(0);
+    expect(status.pendingChunks).toBe(1);
+
+    const migrated = await runReindexBatch(db, rebuiltModel, embedder128.embedMany, 50);
+    expect(migrated).toBe(1);
+
+    const hits = await hybridSearch(db, {
+      queryText: 'Matryoshka',
+      queryEmbedding: probe,
+      topK: 5,
+    });
+    expect(hits.length).toBeGreaterThanOrEqual(1);
+    expect(hits[0].vecRank).toBe(1);
   });
 });

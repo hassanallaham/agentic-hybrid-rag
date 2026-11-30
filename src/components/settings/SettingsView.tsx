@@ -318,6 +318,25 @@ export function SettingsView() {
                   />
                 </div>
               </div>
+
+              <div className="mt-4 border-t border-slate-100 pt-4 dark:border-slate-800">
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(settings.llm.disableReasoning)}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        llm: { ...settings.llm, disableReasoning: e.target.checked },
+                      })
+                    }
+                    className="h-4 w-4 rounded border-slate-300 text-blue-600"
+                  />
+                  <span>
+                    Disable model reasoning / thinking (sends <code className="font-mono">reasoning: none</code> + <code className="font-mono">/no_think</code> for LM Studio, Ollama, Gemini &amp; OpenAI)
+                  </span>
+                </label>
+              </div>
             </section>
 
             {/* Optional Utility LLM & Vision LLM */}
@@ -351,54 +370,72 @@ export function SettingsView() {
               </div>
 
               {settings.utilityLlm.enabled && (
-                <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3">
-                  <select
-                    value={settings.utilityLlm.provider}
-                    onChange={(e) => {
-                      const pid = e.target.value as LLMProviderId;
-                      const preset = LLM_PROVIDERS.find((p) => p.id === pid);
-                      setSettings({
-                        ...settings,
-                        utilityLlm: {
-                          ...settings.utilityLlm,
-                          provider: pid,
-                          model: preset?.defaultModel ?? settings.utilityLlm.model,
-                          baseUrl: preset?.defaultUrl ?? '',
-                        },
-                      });
-                    }}
-                    className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                  >
-                    {LLM_PROVIDERS.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.label}
-                      </option>
-                    ))}
-                  </select>
-                  <input
-                    type="text"
-                    value={settings.utilityLlm.model}
-                    onChange={(e) =>
-                      setSettings({
-                        ...settings,
-                        utilityLlm: { ...settings.utilityLlm, model: e.target.value },
-                      })
-                    }
-                    placeholder="Model"
-                    className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                  />
-                  <input
-                    type="text"
-                    value={settings.utilityLlm.baseUrl ?? ''}
-                    onChange={(e) =>
-                      setSettings({
-                        ...settings,
-                        utilityLlm: { ...settings.utilityLlm, baseUrl: e.target.value },
-                      })
-                    }
-                    placeholder="Base URL (optional)"
-                    className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                  />
+                <div className="mt-4 space-y-3">
+                  <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                    <select
+                      value={settings.utilityLlm.provider}
+                      onChange={(e) => {
+                        const pid = e.target.value as LLMProviderId;
+                        const preset = LLM_PROVIDERS.find((p) => p.id === pid);
+                        setSettings({
+                          ...settings,
+                          utilityLlm: {
+                            ...settings.utilityLlm,
+                            provider: pid,
+                            model: preset?.defaultModel ?? settings.utilityLlm.model,
+                            baseUrl: preset?.defaultUrl ?? '',
+                          },
+                        });
+                      }}
+                      className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    >
+                      {LLM_PROVIDERS.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.label}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="text"
+                      value={settings.utilityLlm.model}
+                      onChange={(e) =>
+                        setSettings({
+                          ...settings,
+                          utilityLlm: { ...settings.utilityLlm, model: e.target.value },
+                        })
+                      }
+                      placeholder="Model"
+                      className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    />
+                    <input
+                      type="text"
+                      value={settings.utilityLlm.baseUrl ?? ''}
+                      onChange={(e) =>
+                        setSettings({
+                          ...settings,
+                          utilityLlm: { ...settings.utilityLlm, baseUrl: e.target.value },
+                        })
+                      }
+                      placeholder="Base URL (optional)"
+                      className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    />
+                  </div>
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(settings.utilityLlm.disableReasoning)}
+                      onChange={(e) =>
+                        setSettings({
+                          ...settings,
+                          utilityLlm: { ...settings.utilityLlm, disableReasoning: e.target.checked },
+                        })
+                      }
+                      className="h-4 w-4 rounded border-slate-300 text-blue-600"
+                    />
+                    <span>
+                      Disable reasoning on Utility LLM (faster JSON query rewrite, grading &amp; auto-tagging)
+                    </span>
+                  </label>
                 </div>
               )}
 
@@ -568,6 +605,30 @@ export function SettingsView() {
 
                 <div>
                   <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400">
+                    Vector Dimensions (optional)
+                  </label>
+                  <input
+                    type="number"
+                    min={16}
+                    max={8192}
+                    value={settings.embedding.dimensions ?? ''}
+                    onChange={(e) => {
+                      const val = e.target.value.trim();
+                      setSettings({
+                        ...settings,
+                        embedding: {
+                          ...settings.embedding,
+                          dimensions: val === '' ? undefined : Number(val),
+                        },
+                      });
+                    }}
+                    placeholder="Auto-detect"
+                    className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm tabular-nums dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400">
                     Max Context Tokens
                   </label>
                   <input
@@ -601,9 +662,9 @@ export function SettingsView() {
                   />
                 </div>
 
-                <div className="md:col-span-2">
+                <div>
                   <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400">
-                    Embedding API Key (optional if set via server env or local provider)
+                    Embedding API Key (optional)
                   </label>
                   <input
                     type="password"
@@ -619,6 +680,18 @@ export function SettingsView() {
                   />
                 </div>
               </div>
+
+              <p className="mt-3 text-[11px] text-slate-500 dark:text-slate-400">
+                Leave <strong>Vector Dimensions</strong> blank to auto-detect on probe, or set a custom size (16–8192; uses API dimensions or Matryoshka L2 truncation when supported). Click <strong>Activate &amp; Probe Model</strong> then <strong>Re-Index Pending Chunks</strong> after changing dimensions.
+              </p>
+
+              {reindexStatus?.activeModel &&
+                settings.embedding.dimensions &&
+                reindexStatus.activeModel.dimensions !== settings.embedding.dimensions && (
+                  <p className="mt-2 text-xs font-medium text-amber-700 dark:text-amber-400">
+                    Configured dimension ({settings.embedding.dimensions}d) differs from the active vector table ({reindexStatus.activeModel.dimensions}d). Click <strong>Activate &amp; Probe Model</strong> to rebuild the vector space, then <strong>Re-Index Pending Chunks</strong>.
+                  </p>
+                )}
 
               {reindexStatus && (
                 <div className="mt-5 grid grid-cols-2 gap-4 border-t border-slate-100 pt-4 text-xs dark:border-slate-800 sm:grid-cols-4">

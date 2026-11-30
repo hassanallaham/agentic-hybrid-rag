@@ -135,6 +135,7 @@ export interface ProviderEndpointConfig {
   baseUrl?: string;
   apiKey?: string;
   temperature?: number;
+  disableReasoning?: boolean;
 }
 
 export interface AppSettings {

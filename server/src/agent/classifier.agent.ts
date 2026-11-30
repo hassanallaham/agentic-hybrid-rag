@@ -7,7 +7,7 @@ import {
   listTagsWithCounts,
   setDocumentTaxonomy,
 } from '../db/repositories/taxonomyRepo.ts';
-import { getUtilityLlm } from '../providers/llm.factory.ts';
+import { getEffectiveUtilityConfig, getUtilityLlm } from '../providers/llm.factory.ts';
 import { generateStructuredObject } from '../providers/structured.ts';
 
 const ClassificationSchema = z.object({
@@ -73,6 +73,7 @@ export async function classifyDocumentWithAgent(
     `DOCUMENT_SAMPLE:\nTitle: ${doc.title}\nSourceType: ${doc.source_type}\n\n${sampleText.slice(0, 3500)}`,
   ].join('\n\n');
 
+  const utilityCfg = getEffectiveUtilityConfig(settings);
   const model = getUtilityLlm(settings);
   const suggestion = await generateStructuredObject({
     model,
@@ -80,6 +81,7 @@ export async function classifyDocumentWithAgent(
     schemaHint:
       '{"selectedCategoryId": number | null, "proposedNewCategory": {"name": string, "parentId": number | null} | null, "existingTagNames": string[], "newTagNames": string[], "rationale": string}',
     prompt,
+    disableReasoning: Boolean(utilityCfg.disableReasoning),
   });
   let resolvedCategoryId: number | null = suggestion.selectedCategoryId;
 

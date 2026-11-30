@@ -43,9 +43,16 @@ export function formatProviderError(err: unknown): string {
   return parts.join(' — ');
 }
 
-function extractJsonObject(raw: string): unknown {
-  const trimmed = raw
-    .trim()
+export function stripThinkBlocks(raw: string): string {
+  return raw
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/<\/?think>/gi, '')
+    .trim();
+}
+
+export function extractJsonObject(raw: string): unknown {
+  const withoutThink = stripThinkBlocks(raw);
+  const trimmed = withoutThink
     .replace(/^```(?:json)?\s*/i, '')
     .replace(/\s*```$/i, '')
     .trim();
@@ -67,13 +74,24 @@ export async function generateStructuredObject<T extends z.ZodTypeAny>(opts: {
   schema: T;
   schemaHint: string;
   prompt: string;
+  disableReasoning?: boolean;
   abortSignal?: AbortSignal;
 }): Promise<z.infer<T>> {
+  const reasoningOpts = opts.disableReasoning ? { reasoning: 'none' as const } : {};
+  const noThinkSuffix = opts.disableReasoning ? ' /no_think' : '';
+
   try {
     const res = await generateText({
       model: opts.model,
       output: Output.object({ schema: opts.schema }),
+      ...(opts.disableReasoning
+        ? {
+            system:
+              'Output structured JSON directly without chain-of-thought reasoning or <think> tags. /no_think',
+          }
+        : {}),
       prompt: opts.prompt,
+      ...reasoningOpts,
       abortSignal: opts.abortSignal,
     });
     return res.output as z.infer<T>;
@@ -93,10 +111,11 @@ export async function generateStructuredObject<T extends z.ZodTypeAny>(opts: {
       model: opts.model,
       system: [
         'Respond ONLY with a single valid JSON object matching the exact schema below.',
-        'Do not include markdown code fences, explanations, or extra text.',
-        `JSON Schema Hint: ${opts.schemaHint}`,
+        'Do not include markdown code fences, <think> tags, explanations, or extra text.',
+        `JSON Schema Hint: ${opts.schemaHint}${noThinkSuffix}`,
       ].join('\n'),
       prompt: opts.prompt,
+      ...reasoningOpts,
       abortSignal: opts.abortSignal,
     });
 

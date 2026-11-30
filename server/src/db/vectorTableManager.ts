@@ -74,9 +74,19 @@ export async function ensureEmbeddingModelTable(
 
       model = (await trx('embedding_models').where({ id }).first()) as EmbeddingModelRecord;
     } else if (model.dimensions !== dim) {
-      throw new Error(
-        `Embedding model ${opts.provider}/${opts.modelName} is already registered with ${model.dimensions} dimensions (received ${dim}).`,
-      );
+      assertValidTableName(model.table_name);
+      await trx.raw(`DROP TABLE IF EXISTS ${model.table_name}`);
+      await trx.raw(`
+        CREATE VIRTUAL TABLE ${model.table_name} USING vec0(
+          chunk_id INTEGER PRIMARY KEY,
+          embedding float[${dim}] distance_metric=cosine
+        );
+      `);
+      await trx('embedding_models')
+        .where({ id: model.id })
+        .update({ dimensions: dim, max_tokens: maxTokens });
+      model.dimensions = dim;
+      model.max_tokens = maxTokens;
     } else {
       assertValidTableName(model.table_name);
       await trx.raw(`

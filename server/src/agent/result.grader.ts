@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { AppSettings } from '../db/repositories/settingsRepo.ts';
-import { getUtilityLlm } from '../providers/llm.factory.ts';
+import { getEffectiveUtilityConfig, getUtilityLlm } from '../providers/llm.factory.ts';
 import { generateStructuredObject } from '../providers/structured.ts';
 import type { HydratedSearchChunk } from './hybrid.search.ts';
 
@@ -36,6 +36,7 @@ export async function gradeRetrievedResults(
     };
   }
 
+  const utilityCfg = getEffectiveUtilityConfig(settings);
   const model = getUtilityLlm(settings);
   const formattedSources = chunks
     .map(
@@ -58,6 +59,7 @@ export async function gradeRetrievedResults(
     schemaHint:
       '{"isSufficient": boolean, "confidence": number (0..1), "relevantChunkIds": number[], "missingInformation": string | null, "refinedSearchHint": string | null}',
     prompt,
+    disableReasoning: Boolean(utilityCfg.disableReasoning),
     abortSignal,
   });
 

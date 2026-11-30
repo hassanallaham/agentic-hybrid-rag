@@ -20,6 +20,7 @@ export interface ProviderEndpointConfig {
   baseUrl?: string;
   apiKey?: string;
   temperature?: number;
+  disableReasoning?: boolean;
 }
 
 export interface AppSettings {
@@ -61,6 +62,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     baseUrl: '',
     apiKey: '',
     temperature: 0.2,
+    disableReasoning: false,
   },
   utilityLlm: {
     enabled: false,
@@ -68,6 +70,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     model: 'fake-rag-utility-v1',
     baseUrl: '',
     apiKey: '',
+    disableReasoning: false,
   },
   visionLlm: {
     enabled: false,
@@ -107,11 +110,15 @@ export const DEFAULT_SETTINGS: AppSettings = {
 const SETTINGS_KEY = 'app_settings';
 
 function mergeDeep(base: AppSettings, override: Partial<AppSettings>): AppSettings {
+  const mergedEmbedding = { ...base.embedding, ...(override.embedding ?? {}) };
+  if (override.embedding && !('dimensions' in override.embedding)) {
+    mergedEmbedding.dimensions = undefined;
+  }
   return {
     llm: { ...base.llm, ...(override.llm ?? {}) },
     utilityLlm: { ...base.utilityLlm, ...(override.utilityLlm ?? {}) },
     visionLlm: { ...base.visionLlm, ...(override.visionLlm ?? {}) },
-    embedding: { ...base.embedding, ...(override.embedding ?? {}) },
+    embedding: mergedEmbedding,
     reranker: { ...base.reranker, ...(override.reranker ?? {}) },
     agent: { ...base.agent, ...(override.agent ?? {}) },
     ingestion: { ...base.ingestion, ...(override.ingestion ?? {}) },
@@ -167,6 +174,13 @@ export async function updateSettings(
     30,
     Math.max(0, Number(next.ingestion.chunkOverlapPct) || 12),
   );
+
+  const rawDims = next.embedding.dimensions;
+  if (rawDims === undefined || rawDims === null || Number(rawDims) <= 0 || Number.isNaN(Number(rawDims))) {
+    next.embedding.dimensions = undefined;
+  } else {
+    next.embedding.dimensions = Math.min(8192, Math.max(16, Math.floor(Number(rawDims))));
+  }
 
   const toStore: AppSettings = {
     ...next,
