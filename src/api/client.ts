@@ -240,8 +240,19 @@ export async function streamChat(
   });
 
   if (!response.ok || !response.body) {
-    const errText = await response.text().catch(() => 'Chat request failed');
-    throw new Error(errText);
+    const errText = await response.text().catch(() => '');
+    let parsedMsg = errText || `Chat request failed (${response.status} ${response.statusText})`;
+    try {
+      const json = JSON.parse(errText);
+      if (json?.error) {
+        parsedMsg = Array.isArray(json.details) && json.details.length > 0
+          ? `${json.error} (${json.details.join(', ')})`
+          : String(json.error);
+      }
+    } catch {
+      // keep raw text
+    }
+    throw new Error(parsedMsg);
   }
 
   const reader = response.body.getReader();

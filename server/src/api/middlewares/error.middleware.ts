@@ -7,14 +7,17 @@ import {
 
 export function errorMiddleware(
   err: any,
-  _req: Request,
+  req: Request,
   res: Response,
   _next: NextFunction,
 ): void {
+  console.error(`[API Error] ${req.method} ${req.originalUrl}:`, err);
+
   if (err instanceof ZodError) {
+    const details = err.issues.map((i) => `${i.path.join('.') || 'body'}: ${i.message}`);
     res.status(400).json({
-      error: 'Validation failed',
-      details: err.issues.map((i) => `${i.path.join('.')}: ${i.message}`),
+      error: `Validation failed: ${details.join('; ')}`,
+      details,
     });
     return;
   }

@@ -22,7 +22,15 @@ function resolveApiKey(cfg: ProviderEndpointConfig): string {
 
 function normalizeV1BaseUrl(rawUrl: string | undefined, fallback: string): string {
   const base = (rawUrl && rawUrl.trim() ? rawUrl.trim() : fallback).replace(/\/+$/, '');
-  return base.endsWith('/v1') ? base : `${base}/v1`;
+  try {
+    const parsed = new URL(base);
+    if (parsed.pathname === '' || parsed.pathname === '/') {
+      return `${base}/v1`;
+    }
+    return base;
+  } catch {
+    return base.endsWith('/v1') ? base : `${base}/v1`;
+  }
 }
 
 export function createLanguageModel(cfg: ProviderEndpointConfig): LanguageModel {
@@ -33,11 +41,13 @@ export function createLanguageModel(cfg: ProviderEndpointConfig): LanguageModel 
       return new FakeLanguageModel(cfg.model || 'fake-rag-agent-v1');
 
     case 'openai': {
+      const hasCustomBase = Boolean(cfg.baseUrl?.trim());
       const openai = createOpenAI({
         apiKey,
-        ...(cfg.baseUrl?.trim() ? { baseURL: cfg.baseUrl.trim() } : {}),
+        ...(hasCustomBase ? { baseURL: cfg.baseUrl!.trim().replace(/\/+$/, '') } : {}),
       });
-      return openai(cfg.model || 'gpt-4o-mini');
+      const modelId = cfg.model || 'gpt-4o-mini';
+      return hasCustomBase ? openai.chat(modelId) : openai(modelId);
     }
 
     case 'anthropic': {

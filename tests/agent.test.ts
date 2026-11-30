@@ -213,4 +213,32 @@ describe('Agentic RAG State Machine, Auto-Classification & Tool APIs (Fake Provi
     expect(chatResp.text).toContain('event: token');
     expect(chatResp.text).toContain('event: done');
   });
+
+  it('falls back cleanly when a provider rejects structured responseFormat with 400 Bad Request', async () => {
+    await ingestPost(db, {
+      title: 'Fallback Guide',
+      markdownContent: 'Plain JSON text mode works even when response_format json_schema is unsupported.',
+    });
+
+    setFakeOverrideHook(({ options }) => {
+      if (options.responseFormat?.type === 'json') {
+        const err: any = new Error('Bad Request');
+        err.statusCode = 400;
+        throw err;
+      }
+      return null;
+    });
+
+    const settings = await getSettings(db);
+    const events: AgentSseEvent[] = [];
+    await runAgenticRag({
+      db,
+      settings,
+      question: 'Does plain JSON mode work when json_schema is unsupported?',
+      emit: (e) => events.push(e),
+    });
+
+    expect(events.some((e) => e.event === 'error')).toBe(false);
+    expect(events.some((e) => e.event === 'done')).toBe(true);
+  });
 });

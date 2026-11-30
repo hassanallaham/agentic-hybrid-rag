@@ -8,6 +8,7 @@ import {
 import type { AppSettings } from '../db/repositories/settingsRepo.ts';
 import { createEmbedder } from '../providers/embed.factory.ts';
 import { getPrimaryLlm } from '../providers/llm.factory.ts';
+import { formatProviderError } from '../providers/structured.ts';
 import { rerankCandidates } from '../providers/rerank.provider.ts';
 import { hybridSearch, type HydratedSearchChunk } from './hybrid.search.ts';
 import { rewriteQueries } from './query.rewriter.ts';
@@ -329,11 +330,16 @@ export async function runAgenticRag(input: RunAgentRagInput): Promise<void> {
     ].join('\n');
 
     const llm = getPrimaryLlm(settings);
+    const cleanHistory = history
+      .filter((m) => m.content && m.content.trim().length > 0)
+      .slice(-6)
+      .map((m) => ({ role: m.role, content: m.content }));
+
     const streamResult = streamText({
       model: llm,
       system: systemPrompt,
       messages: [
-        ...history.slice(-6).map((m) => ({ role: m.role, content: m.content })),
+        ...cleanHistory,
         { role: 'user' as const, content: userPrompt },
       ],
       abortSignal: signal,
@@ -364,11 +370,13 @@ export async function runAgenticRag(input: RunAgentRagInput): Promise<void> {
     });
   } catch (err: any) {
     if (signal?.aborted) return;
+    const formatted = formatProviderError(err);
+    console.error('[RAG Agent Error]', formatted, err);
     emit({
       event: 'error',
       data: {
         code: 'AGENT_ERROR',
-        message: err?.message || 'Agentic RAG pipeline failed.',
+        message: formatted || 'Agentic RAG pipeline failed.',
       },
     });
   }

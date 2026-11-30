@@ -69,7 +69,7 @@ export function createChatRouter(db: DB): Router {
 
       res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
       res.setHeader('Cache-Control', 'no-cache, no-transform');
-      res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
       res.flushHeaders?.();
 
       const abortController = new AbortController();
@@ -100,6 +100,7 @@ export function createChatRouter(db: DB): Router {
         res.end();
       }
     } catch (err) {
+      console.error('[Chat Route Error]', err);
       if (!res.headersSent) {
         next(err);
       } else if (!res.writableEnded) {

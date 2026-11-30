@@ -324,12 +324,19 @@ export function SettingsView() {
                 <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3">
                   <select
                     value={settings.utilityLlm.provider}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const pid = e.target.value as LLMProviderId;
+                      const preset = LLM_PROVIDERS.find((p) => p.id === pid);
                       setSettings({
                         ...settings,
-                        utilityLlm: { ...settings.utilityLlm, provider: e.target.value as LLMProviderId },
-                      })
-                    }
+                        utilityLlm: {
+                          ...settings.utilityLlm,
+                          provider: pid,
+                          model: preset?.defaultModel ?? settings.utilityLlm.model,
+                          baseUrl: preset?.defaultUrl ?? '',
+                        },
+                      });
+                    }}
                     className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                   >
                     {LLM_PROVIDERS.map((p) => (
@@ -397,12 +404,19 @@ export function SettingsView() {
                 <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3">
                   <select
                     value={settings.visionLlm.provider}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const pid = e.target.value as LLMProviderId;
+                      const preset = LLM_PROVIDERS.find((p) => p.id === pid);
                       setSettings({
                         ...settings,
-                        visionLlm: { ...settings.visionLlm, provider: e.target.value as LLMProviderId },
-                      })
-                    }
+                        visionLlm: {
+                          ...settings.visionLlm,
+                          provider: pid,
+                          model: preset?.defaultModel ?? settings.visionLlm.model,
+                          baseUrl: preset?.defaultUrl ?? '',
+                        },
+                      });
+                    }}
                     className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                   >
                     {LLM_PROVIDERS.map((p) => (
@@ -483,12 +497,14 @@ export function SettingsView() {
                     onChange={(e) => {
                       const pid = e.target.value as LLMProviderId;
                       const preset = EMBED_PROVIDERS.find((p) => p.id === pid);
+                      const llmPreset = LLM_PROVIDERS.find((p) => p.id === pid);
                       setSettings({
                         ...settings,
                         embedding: {
                           ...settings.embedding,
                           provider: pid,
                           model: preset?.defaultModel ?? settings.embedding.model,
+                          baseUrl: llmPreset?.defaultUrl ?? '',
                           dimensions: preset?.defaultDims,
                         },
                       });
@@ -534,6 +550,42 @@ export function SettingsView() {
                       })
                     }
                     className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm tabular-nums dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400">
+                    Embedding Base URL (for Ollama / LM Studio / Compatible)
+                  </label>
+                  <input
+                    type="text"
+                    value={settings.embedding.baseUrl ?? ''}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        embedding: { ...settings.embedding, baseUrl: e.target.value },
+                      })
+                    }
+                    placeholder="e.g., http://localhost:11434/v1"
+                    className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  />
+                </div>
+
+                <div className="md:col-span-2">
+                  <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400">
+                    Embedding API Key (optional if set via server env or local provider)
+                  </label>
+                  <input
+                    type="password"
+                    value={settings.embedding.apiKey ?? ''}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        embedding: { ...settings.embedding, apiKey: e.target.value },
+                      })
+                    }
+                    placeholder="Stored encrypted on server"
+                    className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                   />
                 </div>
               </div>

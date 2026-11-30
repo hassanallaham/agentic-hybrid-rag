@@ -17,6 +17,17 @@ export function createApp(opts: { db: DB; uploadsDir?: string }): Express {
   app.use(express.json({ limit: '10mb' }));
   app.use(express.urlencoded({ extended: true }));
 
+  app.use('/api', (req, res, next) => {
+    const startedAt = Date.now();
+    res.on('finish', () => {
+      const elapsed = Date.now() - startedAt;
+      if (process.env.NODE_ENV !== 'test') {
+        console.log(`[API] ${req.method} ${req.originalUrl} -> ${res.statusCode} (${elapsed}ms)`);
+      }
+    });
+    next();
+  });
+
   app.get('/api/health', (_req, res) => {
     res.json({ status: 'ok', runtime: 'nodejs', sqliteVec: true });
   });

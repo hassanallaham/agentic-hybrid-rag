@@ -1,18 +1,24 @@
-import { generateText, Output } from 'ai';
 import { z } from 'zod';
 import type { AppSettings } from '../db/repositories/settingsRepo.ts';
 import { getUtilityLlm } from '../providers/llm.factory.ts';
+import { generateStructuredObject } from '../providers/structured.ts';
 import type { HydratedSearchChunk } from './hybrid.search.ts';
 
 const GradeSchema = z.object({
   isSufficient: z.boolean(),
-  confidence: z.number().min(0).max(1),
+  confidence: z.number(),
   relevantChunkIds: z.array(z.number()),
-  missingInformation: z.string().nullable(),
-  refinedSearchHint: z.string().nullable(),
+  missingInformation: z.string().nullable().optional(),
+  refinedSearchHint: z.string().nullable().optional(),
 });
 
-export type GradeResult = z.infer<typeof GradeSchema>;
+export interface GradeResult {
+  isSufficient: boolean;
+  confidence: number;
+  relevantChunkIds: number[];
+  missingInformation: string | null;
+  refinedSearchHint: string | null;
+}
 
 export async function gradeRetrievedResults(
   settings: AppSettings,
@@ -46,12 +52,20 @@ export async function gradeRetrievedResults(
     `RETRIEVED_SOURCES:\n${formattedSources}\n---END_SOURCES---`,
   ].join('\n\n');
 
-  const res = await generateText({
+  const output = await generateStructuredObject({
     model,
-    output: Output.object({ schema: GradeSchema }),
+    schema: GradeSchema,
+    schemaHint:
+      '{"isSufficient": boolean, "confidence": number (0..1), "relevantChunkIds": number[], "missingInformation": string | null, "refinedSearchHint": string | null}',
     prompt,
     abortSignal,
   });
 
-  return res.output;
+  return {
+    isSufficient: Boolean(output.isSufficient),
+    confidence: Math.min(1, Math.max(0, Number(output.confidence) || 0)),
+    relevantChunkIds: Array.isArray(output.relevantChunkIds) ? output.relevantChunkIds : [],
+    missingInformation: output.missingInformation ?? null,
+    refinedSearchHint: output.refinedSearchHint ?? null,
+  };
 }

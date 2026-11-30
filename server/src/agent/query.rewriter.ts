@@ -1,11 +1,11 @@
-import { generateText, Output } from 'ai';
 import { z } from 'zod';
 import type { AppSettings } from '../db/repositories/settingsRepo.ts';
 import { getUtilityLlm } from '../providers/llm.factory.ts';
+import { generateStructuredObject } from '../providers/structured.ts';
 
 const RewriteSchema = z.object({
   reasoning: z.string(),
-  subQueries: z.array(z.string().min(1)).min(1).max(3),
+  subQueries: z.array(z.string()),
 });
 
 export interface RewriteResult {
@@ -45,18 +45,30 @@ export async function rewriteQueries(
     `REFINED_HINT: ${opts.refinedHint ?? 'none'}`,
   ].join('\n\n');
 
-  const res = await generateText({
-    model,
-    output: Output.object({ schema: RewriteSchema }),
-    prompt,
-    abortSignal: opts.abortSignal,
-  });
+  try {
+    const output = await generateStructuredObject({
+      model,
+      schema: RewriteSchema,
+      schemaHint: '{"reasoning": "string", "subQueries": ["query 1", "query 2"]}',
+      prompt,
+      abortSignal: opts.abortSignal,
+    });
 
-  return {
-    reasoning: res.output.reasoning,
-    subQueries: Array.from(new Set(res.output.subQueries.map((s) => s.trim()).filter(Boolean))).slice(
-      0,
-      3,
-    ),
-  };
+    const cleaned = Array.from(
+      new Set(output.subQueries.map((s) => s.trim()).filter(Boolean)),
+    ).slice(0, 3);
+
+    return {
+      reasoning: output.reasoning,
+      subQueries: cleaned.length > 0 ? cleaned : [question],
+    };
+  } catch (err: any) {
+    if (err instanceof SyntaxError || err?.name === 'ZodError') {
+      return {
+        reasoning: 'Fallback to direct user question after malformed rewrite JSON.',
+        subQueries: [question],
+      };
+    }
+    throw err;
+  }
 }

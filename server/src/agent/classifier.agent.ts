@@ -1,4 +1,3 @@
-import { generateText, Output } from 'ai';
 import { z } from 'zod';
 import type { DB } from '../db/knex.ts';
 import type { AppSettings } from '../db/repositories/settingsRepo.ts';
@@ -9,12 +8,13 @@ import {
   setDocumentTaxonomy,
 } from '../db/repositories/taxonomyRepo.ts';
 import { getUtilityLlm } from '../providers/llm.factory.ts';
+import { generateStructuredObject } from '../providers/structured.ts';
 
 const ClassificationSchema = z.object({
   selectedCategoryId: z.number().nullable(),
   proposedNewCategory: z
     .object({
-      name: z.string().min(1),
+      name: z.string(),
       parentId: z.number().nullable(),
     })
     .nullable(),
@@ -74,13 +74,13 @@ export async function classifyDocumentWithAgent(
   ].join('\n\n');
 
   const model = getUtilityLlm(settings);
-  const res = await generateText({
+  const suggestion = await generateStructuredObject({
     model,
-    output: Output.object({ schema: ClassificationSchema }),
+    schema: ClassificationSchema,
+    schemaHint:
+      '{"selectedCategoryId": number | null, "proposedNewCategory": {"name": string, "parentId": number | null} | null, "existingTagNames": string[], "newTagNames": string[], "rationale": string}',
     prompt,
   });
-
-  const suggestion = res.output;
   let resolvedCategoryId: number | null = suggestion.selectedCategoryId;
 
   // Validate selectedCategoryId exists
