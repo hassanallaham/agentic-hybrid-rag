@@ -1,0 +1,6 @@
+{
+  "name": "agentic-hybrid-rag",
+  "description": "Local-first Agentic Hybrid RAG system with SQLite vector + FTS5 search, hierarchical categories, multi-tags, and multi-provider LLM support.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
